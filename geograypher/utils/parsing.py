@@ -1,7 +1,9 @@
+import ntpath
+import posixpath
 import typing
 import xml.etree.ElementTree as ET
 from copy import copy
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pyproj
@@ -109,6 +111,49 @@ def parse_transform_metashape(
     if return_component_id:
         return local_to_epgs_4978_transform, active_component_id
     return local_to_epgs_4978_transform
+
+
+def parse_common_image_folder(camera_file: PATH_TYPE) -> str:
+    """
+    Get the deepest folder containing every image in a Metashape camera file. This is the least
+    common ancestor of the absolute image paths stored in the camera labels. All cameras are used,
+    including unaligned ones, so the result does not depend on which cameras were registered.
+
+    Args:
+        camera_file (PATH_TYPE): Path to the camera file. Each label must be an absolute path.
+
+    Raises:
+        ValueError:
+            If there are no cameras, any label is not an absolute path, or there is no shared
+            folder because the images are on different drives.
+
+    Returns:
+        str:
+            The common folder. This is a string, not a Path, because the camera file may have been
+            created on a different operating system.
+    """
+    root = ET.parse(camera_file).getroot()
+    # Search recursively since cameras may be within (nested) groups
+    cameras = root.find("chunk").find("cameras")
+    labels = [camera.get("label", "") for camera in cameras.iter("camera")]
+
+    if len(labels) == 0:
+        raise ValueError(f"No cameras found in {camera_file}")
+
+    # Interpret the paths using the conventions of the system they were created on. Windows is
+    # checked first because network paths (//server/share) also appear to be valid posix paths.
+    if all(PureWindowsPath(label).is_absolute() for label in labels):
+        path_module = ntpath
+    elif all(posixpath.isabs(label) for label in labels):
+        path_module = posixpath
+    else:
+        raise ValueError(
+            f"Camera labels in {camera_file} must all be absolute paths of the same style"
+        )
+
+    # Use the containing folders so a single image does not return the path to the image itself
+    folders = [path_module.dirname(label) for label in labels]
+    return path_module.commonpath(folders)
 
 
 def parse_sensors(sensors, default_sensor_dict=None):
