@@ -1,6 +1,6 @@
 import typing
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pandas as pd
@@ -9,7 +9,11 @@ from scipy.spatial.transform import Rotation
 
 from geograypher.cameras import PhotogrammetryCamera, PhotogrammetryCameraSet
 from geograypher.constants import EARTH_CENTERED_EARTH_FIXED_CRS, LAT_LON_CRS, PATH_TYPE
-from geograypher.utils.parsing import parse_sensors, parse_transform_metashape
+from geograypher.utils.parsing import (
+    parse_common_image_folder,
+    parse_sensors,
+    parse_transform_metashape,
+)
 
 
 def update_lists(
@@ -36,13 +40,16 @@ def update_lists(
 
     # The label should contain the image path
     # Get the image filename stored in the label field
-    image_filename = Path(camera.get("label"))
+    label = camera.get("label")
+    # Paths recorded on Windows should be interpreted correctly on any operating system
+    is_windows_path = PureWindowsPath(label).is_absolute()
+    image_filename = PureWindowsPath(label) if is_windows_path else Path(label)
     if original_image_folder is not None:
         # The original paths are often absolute, corresponding to where the images used for metashape
         # were. The new images may be different, so we can make the path relative to this folder.
         image_filename = image_filename.relative_to(original_image_folder)
     # Prepend the current path of the images on disk
-    image_filenames.append(Path(image_folder, image_filename))
+    image_filenames.append(Path(image_folder, image_filename.as_posix()))
     # This says which sensor model it came from
     sensor_IDs.append(int(camera.get("sensor_id")))
     # Try to get the lat lon information
@@ -67,7 +74,9 @@ class MetashapeCameraSet(PhotogrammetryCameraSet):
             original_image_folder (PATH_TYPE, optional):
                 Path to where the original images for photogrammetry were, which was not included
                 in the stored image zip files. This is removed from the absolute path recorded in
-                the camera file. Defaults to None.
+                the camera file. If None, the deepest folder containing all images in the camera
+                file is used. If that cannot be determined, for example because the recorded paths
+                are relative, the paths are used unchanged. Defaults to None.
             validate_images (bool, optional): Should the existance of the images be checked.
                 Any image_filenames found in the camera_file that do not exist on disk will be
                 dropped, leaving a CameraSet only containing existing images. Defaults to False.
@@ -78,6 +87,20 @@ class MetashapeCameraSet(PhotogrammetryCameraSet):
         Raises:
             ValueError: If camera calibration does not contain the f, cx, and cy params
         """
+        if original_image_folder is None:
+            try:
+                original_image_folder = parse_common_image_folder(camera_file)
+                # If the images are still inside image_folder, keep all subfolders below it
+                common_folder = Path(original_image_folder)
+                if common_folder.is_absolute() and common_folder.is_relative_to(
+                    image_folder
+                ):
+                    original_image_folder = image_folder
+            except ValueError:
+                # The labels are not absolute paths with a shared folder, so there is nothing to
+                # remove from them
+                pass
+
         # Load the xml file
         # Taken from here https://rowelldionicio.com/parsing-xml-with-python-minidom/
         tree = ET.parse(camera_file)
